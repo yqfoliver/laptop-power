@@ -729,9 +729,14 @@ class NativePanel:
 
         def fmt(v):
             return "—" if v is None else "%d%%" % v
-        sub = "CPU %s · 磁盘 %s · 网络 %s · 独显 %s" % (
-            fmt(load.get("cpu")), fmt(load.get("disk")),
-            fmt(load.get("net")), fmt(load.get("gpu")))
+        # 2026-11-13 与 web 端同步再简化：CPU/磁盘/网络百分比是排障数据，
+        # 只在真信号（重负载 / 冷却期）时显示，平时整行留空
+        if heavy or (snap.get("cooldown_left") or 0) > 0:
+            sub = "CPU %s · 磁盘 %s · 网络 %s · 独显 %s" % (
+                fmt(load.get("cpu")), fmt(load.get("disk")),
+                fmt(load.get("net")), fmt(load.get("gpu")))
+        else:
+            sub = ""
         self._text(hdc, sub, C_SUB, RECT(pad + S(16), y + S(50), W - pad - S(16), y + card_h - S(6)),
                    size_px=S(10), flags=DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
         ay_end = y + card_h
@@ -747,12 +752,15 @@ class NativePanel:
                    size_px=S(12), weight=FW_SEMIBOLD)
         pm_label = fan.get("perf_label") or ""
         # 与 web 端同规则：右侧三个按钮能表态时这行是冗余；只有面板模式
-        # 与厂商模式不一致（外部改了 MyASUS）才显示
+        # 与厂商模式不一致（外部改了 MyASUS）才显示。
+        # 2026-11-13 同步：自动档工具不干预华硕模式，硬件什么状态都不是
+        # 「不一致」，这行在自动档下永远不出现（web 端同改）。
         _TMAP = {"auto": ("自动", "平衡"), "quiet": ("静音", "安静", "节能"),
                  "perf": ("全速", "性能")}
         _sel = _TMAP.get(th.get("mode") or "", ())
-        _match = (not pm_label) or any(s in pm_label for s in _sel)
-        self._text(hdc, ("华硕性能模式：%s" % pm_label) if not _match else "",
+        _show_pm = (th.get("mode") not in (None, "", "auto")) and pm_label \
+            and not any(s in pm_label for s in _sel)
+        self._text(hdc, ("华硕性能模式：%s" % pm_label) if _show_pm else "",
                    C_SUB, RECT(W // 2, y + S(8), W - pad - S(16), y + S(28)),
                    size_px=S(10), flags=DT_SINGLELINE | DT_VCENTER | DT_RIGHT)
 
@@ -762,7 +770,7 @@ class NativePanel:
         def deg(v):
             return "—" if v is None else "%.0f℃" % v
 
-        line = "CPU 风扇 %s · GPU 风扇 %s · %s" % (
+        line = "CPU %s · GPU %s · %s" % (
             pct(fan.get("fan_cpu")), pct(fan.get("fan_gpu")), deg(fan.get("temp_cpu")))
         self._text(hdc, line, C_SUB,
                    RECT(pad + S(16), y + S(30), W - pad - S(16), y + S(48)),
@@ -932,22 +940,13 @@ class NativePanel:
                    size_px=S(11), weight=FW_SEMIBOLD)
         hp = bi.get("health_pct")
         care = bi.get("care") or {}
+        # 2026-11-13 与 web 端同步：养护分（CLI 报告保留）、Wh 实测值不再占面板
         hp_txt = "健康度 " + ("—" if hp is None else "%.0f%%" % hp)
-        if care.get("enabled") and care.get("score") is not None:
-            hp_txt += " · 养护 %d 分" % care["score"]
         self._text(hdc, hp_txt, C_SUB,
                    RECT(W - pad - S(230), y + S(50), W - pad - S(16), y + S(68)),
                    size_px=S(10), flags=DT_SINGLELINE | DT_VCENTER | DT_RIGHT)
 
-        # 容量 / 刷新率
-        cap, full = bi.get("capacity_mwh"), bi.get("full_mwh")
-        if cap is not None and full:
-            cap_txt = "%.1f / %.1f Wh" % (cap / 1000.0, full / 1000.0)
-        else:
-            cap_txt = "容量 —"
-        self._text(hdc, cap_txt, C_SUB,
-                   RECT(pad + S(16), y + S(70), W - pad - S(110), y + S(86)),
-                   size_px=S(10))
+        # 刷新率
         hz = bi.get("display_hz")
         hz_txt = "—" if hz is None else "屏幕 %d Hz" % hz
         if bi.get("display_changed"):

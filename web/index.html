@@ -179,6 +179,7 @@
 
   <div class="card" id="allocCard">
     <div class="ct"><span class="t">游戏功耗分配</span><span class="r" id="allocVerdict" style="color:var(--muted)">—</span></div>
+    <div id="allocRows">
     <div class="row">
       <div class="pwr">
         <div class="pwr-head"><span>CPU</span><span class="pwr-v" id="pwCpu">—</span></div>
@@ -200,6 +201,7 @@
       </div>
     </div>
     <div class="hint" id="allocWhy"></div>
+    </div>
   </div>
   </div>
   </div>
@@ -364,18 +366,13 @@ function renderBatt(){
   const parts = [];
   if(eta) parts.push(eta);
   if(B.health_pct!=null) parts.push("健康度 " + Math.round(B.health_pct) + "%");
-  const care = B.care||{};
-  if(care.enabled && care.score!=null) parts.push("养护 " + care.score + " 分");
-  if(B.capacity_mwh && B.full_mwh)
-    parts.push((B.capacity_mwh/1000).toFixed(1) + "/" + (B.full_mwh/1000).toFixed(1) + " Wh");
-  // 独显状态按 GPU 三态如实说：旧代码「只要离电就写核显模式」，但外接屏直连
-  // （护栏把独显强制点亮）或调度被关掉时独显其实在工作 —— 那是假信息。
-  const GE = state.gpu_eco||{};
-  if(GE.mode === "eco" || (GE.mode == null && GE.eco === 1)) parts.push("核显模式");
-  else if(GE.mode === "forced_standard") parts.push("外接屏·独显开");
+  // 2026-11-13 再简化：养护分（CLI 报告里有）、Wh 实测值、独显三态
+  // （「核显优先」卡右上角的「当前核显/当前独显」是唯一归属）都不再重复。
+  // 限帧是真信号（被工具改了刷新率），保留。
   if(B.display_changed && B.display_hz!=null) parts.push("已限帧 " + B.display_hz + " Hz");
   document.getElementById("battDetail").textContent = parts.join(" · ");
 
+  const care = B.care||{};
   renderCharge(care);
 
   const ok = document.getElementById("battOk");
@@ -402,12 +399,9 @@ function renderBatt(){
     if(pd.tier === "unknown" || pd.tier == null){
       // 未标定：supply_w 只是充电下界。文案必须说清「不是额定功率」——
       // 2026-10-17 用户看到「已测得下界 108W」误以为是测定结果/额定值。
-      // 下界只能证明「充电器至少供得起这么多」，weak/mid/high/wall 定档
-      // 与预判限帧都必须等放电事件把值标实（firm）之后才会发生。
-      // 2026-10-24 降噪：第二行砍掉「（如游戏）/真实」等赘字，两行各自
-      // 控制在单行不换行。
-      advText = "充电器测定中 · 实测至少供得起 " + w0(pd.supply_w) +
-                " W（只是下界，不是额定功率）\n插电跑几分钟重负载即自动标定；未标定前策略中性、不干预";
+      // 2026-11-13 再简化：两行压一行，标定机制的解释收进 CLI/README。
+      advText = "充电器测定中 · 至少供得起 " + w0(pd.supply_w) +
+                " W（下界，重负载几分钟自动标定）";
     }else{
       let t = (TIER_SHORT[pd.tier] || "Type-C") + " · 上限 " +
               w0(pd.supply_w) + " W · 余量 " +
@@ -466,10 +460,6 @@ function renderCharge(care){
   if(care.intent_active){
     t += " · 本次允许充满（" + (CHG_REASON[(care.intent||{}).reason] || "手动") + "）"
        + " · 拔电用到 90% 以下自动结束";
-  }else if(care.calib_due){
-    // 2026-10-20 UI 精简：场景尾巴（长期插电/常带出门）撤掉——advice 里
-    // 已经说清；满充校准是面板上唯一的提醒位，压成 6 个字留下
-    t += " · 该做满充校准";
   }else if(care.auto_full && care.auto_full.hhmm){
     // 学出来的出门规律（backend lp/departure.py）：只在窗口附近或需要权限时
     // 才露头，平时整行不加噪音。
@@ -512,13 +502,14 @@ function renderLoad(){
   // 独显已断电时「独显 —」是纯噪音（功耗卡里已经写着「已断电」）
   const GE = state.gpu_eco||{};
   const gpuOff = (GE.mode === "eco") || (GE.mode == null && GE.eco === 1);
-  // 2026-10-30 负载状态卡并入头部：档位状态名放进明细行开头
-  const segs = [st + (L.heavy?" · 已保护":""),
-                "CPU " + f(L.cpu), "磁盘 " + f(L.disk), "网络 " + f(L.net)];
+  // 2026-11-13 再简化：CPU/磁盘/网络百分比平时整行隐藏——那是排障数据，
+  // 不是用户要盯着看的。只有真信号（重负载保护 / 冷却期）才露出来。
+  const segs = [st + (L.heavy?" · 已保护":"")];
   if(!gpuOff) segs.push("独显 " + f(L.gpu));
   if(state.cooldown_left>0) segs.push("冷却 " + state.cooldown_left + "s");
   const det = document.getElementById("loadDetail");
   det.textContent = segs.join(" · ");
+  det.hidden = !(L.heavy || state.cooldown_left>0);
   det.style.color = L.heavy ? "var(--amber)" : "";
 }
 
@@ -531,13 +522,15 @@ function renderThermal(){
   const pctv = v => (v===null||v===undefined) ? "—" : (v+"%");
   const degv = v => (v===null||v===undefined) ? "—" : (Math.round(v)+"℃");
   const bits = [];
-  if(fan.fan_cpu!=null) bits.push("CPU 风扇 "+pctv(fan.fan_cpu));
-  if(fan.fan_gpu!=null) bits.push("GPU 风扇 "+pctv(fan.fan_gpu));
+  if(fan.fan_cpu!=null) bits.push("CPU "+pctv(fan.fan_cpu));
+  if(fan.fan_gpu!=null) bits.push("GPU "+pctv(fan.fan_gpu));
   if(fan.temp_cpu!=null) bits.push(degv(fan.temp_cpu));
   document.getElementById("thFan").textContent = bits.length? bits.join(" · ") : "风扇 —";
   // 「华硕性能模式：全速」和右侧三个按钮说的是同一件事——按钮能表态时
   // 这行纯冗余（2026-10-20 UI 精简）；只有外部改了 MyASUS、与工具当前
   // 档位不一致时才显示，那时它才是真信号。
+  // 2026-11-13 再简化：自动档工具不干预华硕模式，硬件处于什么状态都
+  // 不是「不一致」，这行在自动档下永远不出现（截图里它常驻 = 噪音）。
   const TMAP = {auto:["自动","平衡"], quiet:["静音","安静","节能"], perf:["全速","性能"]};
   const tsel = TMAP[th.mode] || [];
   const tmatch = tsel.some(s => fan.perf_label && fan.perf_label.indexOf(s) >= 0);
@@ -547,7 +540,8 @@ function renderThermal(){
     thEl.style.color = "var(--amber)";
   }else{
     thEl.style.color = "var(--muted)";
-    thEl.textContent = (fan.perf_label && !tmatch) ? ("华硕性能模式：" + fan.perf_label) : "";
+    thEl.textContent = (th.mode && th.mode!=="auto" && fan.perf_label && !tmatch)
+      ? ("华硕性能模式：" + fan.perf_label) : "";
   }
   const cur = th.mode||"auto";
   [["thAuto","auto"],["thQuiet","quiet"],["thPerf","perf"]].forEach(([id,m])=>{
@@ -560,6 +554,12 @@ function renderThermal(){
 function renderAlloc(){
   const A = state.alloc||{};
   const el = document.getElementById("allocVerdict");
+  // 2026-11-13 再简化：没在分配（非游戏档 / 传感器不可用）时，三行功率
+  // 读数和理由行整个收起——标题右侧一个「非游戏档」就够了。功率条只在
+  // 它真的在工作（游戏档）时才有信息量。
+  const rowsEl = document.getElementById("allocRows");
+  const inactive = (A.active === false || A.ok === false);
+  if(rowsEl) rowsEl.style.display = inactive ? "none" : "";
   if(A.ok === false){
     el.textContent = "传感器不可用";
     el.className = "r warn";
@@ -611,6 +611,7 @@ function renderAlloc(){
   // 底部行：插电时保留分配理由；**离电时整行让位**——「非游戏档」已经写
   // 在右上角，理由行再说一遍「离电中：独显休眠…分配器停用」是重复噪音
   // （2026-10-20 UI 精简）。有「最近动作」事件时例外，那才是新信息。
+  // 未激活时整卡收起，理由行自然也不会出现。
   let why = "";
   if(state.ac && A.reason && A.reason !== el.textContent) why = A.reason;
   whyEl.textContent = why + (ev ? (why ? " ｜ " : "") + "最近动作 " + ev : "");
@@ -718,7 +719,7 @@ function renderGpuPick(){
   // 「名单外，自动不干预」不再进 extra——上一行的 src 已经写着「名单外」，
   // 重复一遍只是把括号撑长（2026-10-20 UI 精简）。面板当前台的提示保留：
   // 它解释「按钮点了为什么没反应」。
-  if(cur.stale && cur.process) extra.push("面板当前台，操作对象是上一个程序");
+  if(cur.stale && cur.process) extra.push("作用于上一个前台程序");
   window.__gpExtra = extra.length ? ("（" + extra.join(" · ") + "）") : "";
   if(!g.enabled){
     // 2026-10-25 事故：调度未启用时按钮仍显示，点击在后端生效、界面却永远

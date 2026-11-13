@@ -271,14 +271,15 @@ console.log("\n== 1b. 负载状态并入头部（原独立卡已删）==");
 load(basePayload({ load: { state: "轻负载", heavy: false, cpu: 12, disk: 3, net: 1, gpu: 5 },
                    busy: 12, cooldown_left: 0 }));
 T.renderLoad();
-ok(/轻负载/.test(el("loadDetail").textContent), "档位状态名并入明细行开头",
-   el("loadDetail").textContent);
+// 2026-11-13 再简化：明细行平时整行隐藏，只在真信号（重负载/冷却）露头
+ok(el("loadDetail").hidden === true, "轻负载时明细行隐藏（CPU/磁盘/网络是排障数据）",
+   "hidden=" + el("loadDetail").hidden);
 ok(el("loadPct").textContent === "12%", "负载百分比照常更新", el("loadPct").textContent);
 ok(el("loadBar").style.width === "12%", "负载条宽度照常更新", el("loadBar").style.width);
-ok(el("loadDetail").style.color === "", "非重负载不高亮", el("loadDetail").style.color);
 load(basePayload({ load: { state: "重负载", heavy: true, cpu: 90, disk: 5, net: 0, gpu: 60 },
                    busy: 90 }));
 T.renderLoad();
+ok(el("loadDetail").hidden === false, "重负载时明细行露出", "hidden=" + el("loadDetail").hidden);
 ok(/已保护/.test(el("loadDetail").textContent), "重负载保护标记保留",
    el("loadDetail").textContent);
 ok(el("loadDetail").style.color !== "", "重负载明细行变色提示", el("loadDetail").style.color);
@@ -379,19 +380,16 @@ function next2() {
   ok(el("pwGpuBar").style.width === "0%", "独显断电后条被清空", el("pwGpuBar").style.width);
   ok(el("pwGpu").textContent === "已断电", "独显一栏写「已断电」", el("pwGpu").textContent);
 
-  /* -------------------------------------------------------- 6. 三态不再一律「核显模式」 */
-  console.log("\n== 6. 电池卡说清独显到底在哪一态 ==");
+  /* -------------------------------------------------------- 6. 电池卡不再重复独显状态 */
+  console.log("\n== 6. 独显状态的唯一归属是「核显优先」卡右上角 ==");
   load(basePayload({ ac: false, gpu_eco: { eco: 1, mode: "eco", has_dgpu: true } }));
   T.renderBatt();
-  ok(/核显模式/.test(el("battDetail").textContent), "eco 态 → 核显模式",
+  ok(!/核显模式|外接屏/.test(el("battDetail").textContent),
+     "电池卡明细不再重复独显三态（gpNow 是唯一归属）",
      el("battDetail").textContent);
-  load(basePayload({ ac: false, gpu_eco: { eco: 0, mode: "standard", has_dgpu: true } }));
-  T.renderBatt();
-  ok(!/核显模式/.test(el("battDetail").textContent), "standard 态（独显在跑）不许说核显模式",
+  ok(!/养护 \d+ 分/.test(el("battDetail").textContent), "养护分不再占面板（CLI 报告保留）",
      el("battDetail").textContent);
-  load(basePayload({ ac: false, gpu_eco: { eco: 0, mode: "forced_standard", has_dgpu: true } }));
-  T.renderBatt();
-  ok(/外接屏/.test(el("battDetail").textContent), "外接屏强制点亮要标出来",
+  ok(!/ Wh/.test(el("battDetail").textContent), "Wh 实测值不再占面板",
      el("battDetail").textContent);
 
   /* -------------------------------------------------------- 7. 离电不等于非游戏档 */
@@ -406,6 +404,13 @@ function next2() {
   T.renderAlloc();
   ok(el("allocVerdict").textContent === "非游戏档", "未分配时才写「非游戏档」",
      el("allocVerdict").textContent);
+  ok(el("allocRows").style.display === "none", "未分配时三行功率读数收起（2026-11-13 简化）",
+     el("allocRows").style.display);
+  load(basePayload({ ac: true, alloc: Object.assign(basePayload().alloc,
+       { active: true, verdict_cn: "正常分配", cpu_w: 20, gpu_w: 40 }) }));
+  T.renderAlloc();
+  ok(el("allocRows").style.display === "", "游戏档分配中读数恢复显示",
+     el("allocRows").style.display);
 
   /* -------------------------------------------------------- 8. AC 确认中 */
   console.log("\n== 8. AC 防抖窗口内在界面上有交代 ==");

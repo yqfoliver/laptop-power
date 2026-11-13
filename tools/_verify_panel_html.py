@@ -41,8 +41,8 @@ try:
     chk('id="battHw"' not in html, "新 HTML：battHw 行已删")
     chk("健康度 \" + Math.round" in html, "新 HTML：合并行文案在场")
     chk("已限帧 " in html, "新 HTML：限帧信号条件显示在场")
-    chk("插电跑几分钟重负载即自动标定；未标定前" in html,
-        "新 HTML：测定中第二行已收紧")
+    chk("充电器测定中 · 至少供得起" in html and "只是下界，不是额定功率" not in html,
+        "新 HTML：测定中文案已压成一行（2026-11-13）")
     bi = st.get("battery_info") or {}
     need = ["percent", "health_pct", "capacity_mwh", "full_mwh", "charging",
             "discharging", "rate_avg_w", "display_hz", "display_changed",
