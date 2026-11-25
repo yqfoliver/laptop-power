@@ -25,6 +25,7 @@ from .brightness import BrightnessCtl
 from .clamshell import ClamshellCtl
 from .display import DisplayCtl
 from .learner import Learner
+from .onlinemodel import OnlineModel, make_context
 from .nvmlctl import Nvml, PM_MAXIMUM, PM_MINIMUM
 from .pdbudget import PdBudget
 from .pdsource import PdSource
@@ -112,6 +113,11 @@ class Manager:
         self.last_reason = ""
         self.last_changed: List[str] = []
         self.learner = Learner()
+        # 上下文在线学习模型（KB 级、纯 Python、零外部依赖）：learner 只能记住
+        # 同一个 exe 的投票，这一路学的是「什么场景下用户会纠正自动判定」，
+        # 并泛化到没见过的程序。跟随 learn_enabled 总开关，不新增任何旋钮。
+        self.model = OnlineModel(path=os.path.join(APP_ROOT, "model.json"))
+        self._model_suggest = ""
         self._applied_at = 0.0
         self._learn_cache: dict = {}
         self._learn_cache_at = 0.0
@@ -348,6 +354,48 @@ class Manager:
         return self._plan_cache[scheme]
 
     # ------------------------------------------------------------ 场景判定
+    def _model_context(self, on_ac: bool, summary: Optional[dict],
+                       st: dict, fg: dict):
+        """判定现场 → 模型上下文。判定与手动教学共用这一份，防止特征口径漂移。
+
+        前台一律压成**类别**（game/office/system/unknown）而不是 exe 名：
+        模型因此能泛化到没见过的程序，这是它相对 learner 投票的增量所在。
+        """
+        fexe = (fg.get("process") or "").lower()
+        games = norm_list(self.cfg.get("game_list"))
+        offices = norm_list(self.cfg.get("office_list"))
+        system = norm_list(self.cfg.get("system_whitelist") or MANUAL_SYSTEM_WHITELIST)
+        cls = ("game" if fexe in games else
+               "office" if fexe in offices else
+               "system" if fexe in system else "unknown")
+        g = (summary or {}).get("gpu")
+        try:
+            gv = float(g) if g is not None else 0.0
+        except (TypeError, ValueError):
+            gv = 0.0
+        return make_context(ac=on_ac, summary=summary,
+                           battery_percent=st.get("battery_percent"),
+                           fg_class=cls, gpu_active=gv >= 20.0)
+
+    def _model_suggest_locked(self, on_ac: bool, summary: Optional[dict],
+                              st: dict, fg: dict, is_game: bool,
+                              heavy: bool, rule_hit: bool, target: str) -> str:
+        """返回模型建议（无建议则返回原档位）。硬闸门只在这里过一遍。"""
+        self._model_suggest = ""
+        if (self.cfg.get("learn_enabled", True) and not rule_hit
+                and not is_game and on_ac and not heavy):
+            try:
+                ctx = self._model_context(on_ac, summary, st, fg)
+                sug = self.model.predict(ctx)
+                # 纵深防御：模型层已经只输出 office/battery，这里再钉死一次。
+                # 存档被改坏 / 模型被换掉都不许把机器推去更耗电的档位。
+                if sug in ("office", "battery") and sug in PROFILES and sug != target:
+                    self._model_suggest = sug
+                    return sug
+            except Exception as _e:
+                self._err("model.predict", _e)
+        return target
+
     def detect(self, summary: Optional[dict] = None,
                fg: Optional[dict] = None) -> str:
         """返回自动判定出的档位名。
@@ -440,7 +488,8 @@ class Manager:
             # 独立档；回到系统计划的还原路径（退出/托盘）保留在内部。
             target = "office"
 
-        # 自学习：这个程序以前被你安排过别的档位，照你的来
+        # 自学习 A：这个程序以前被你安排过别的档位，照你的来（显式投票优先）
+        rule_hit = False
         if self.cfg.get("learn_enabled", True) and fexe:
             r = self.learner.rule_for(fexe, on_ac)
             if r and r in PROFILES and r != target:
@@ -452,7 +501,13 @@ class Manager:
                     target = "battery"
                 else:
                     target = r
-        return target
+                rule_hit = True
+
+        # 自学习 B：上下文在线模型（lp/onlinemodel.py）。
+        # 硬闸门：显式规则不覆盖；游戏 / 离电 / 重负载一律不碰。模型本身也只
+        # 输出省电方向的档位，最坏情况只是「更省电」，不会把机器推去烧电。
+        return self._model_suggest_locked(on_ac, summary, st, fg, is_game,
+                                           heavy, rule_hit, target)
 
     # ------------------------------------------------------------ 档位套用
     def apply(self, name: str, reason: str = "", dry: bool = False,
@@ -667,17 +722,27 @@ class Manager:
         reason = "手动指定" if name else "取消锁定"
         learned = ""
         if name and self.cfg.get("learn_enabled", True):
-            # 用户此刻可能正开着本程序的面板点按钮（前台=自己，已被排除）——
-            # 投票记到「最近一次真实前台程序」头上才符合意图
             fg = hw.foreground()
             if not fg.get("process"):
                 fg = self._last_fg or fg
             exe = (fg.get("process") or "").lower()
+            st = hw.power_status()
             if exe and name in PROFILES:
-                got = self.learner.vote(exe, name, bool(hw.power_status().get("ac")))
+                got = self.learner.vote(exe, name, bool(st.get("ac")))
                 if got:
                     learned = "，已记住 %s" % exe
                     reason = "手动指定%s" % learned
+            # 在线模型只学「用户纠正了自动判定」这一件事。base 取自动判定结果
+            # （含模型自己上一拍的建议）——用户改掉它，正是最有价值的纠偏信号。
+            # 自动档位被长期接受**不**喂给模型：那会形成「模型建议→被采纳→
+            # 当成用户满意→更加自信」的自证循环，模型将再也无法被纠正。
+            try:
+                base = self.detect(summary=self.last_summary or {}, fg=fg)
+                ctx = self._model_context(self._ac_confirmed(st.get("ac")),
+                                          self.last_summary or {}, st, fg)
+                self.model.teach(ctx, name, rejected=base, note="manual")
+            except Exception as _e:
+                self._err("model.teach", _e)
         self.apply(name or self.detect(), reason=reason)
 
     def set_auto(self) -> None:
@@ -837,12 +902,24 @@ class Manager:
             self._err("auto_full.write", RuntimeError(str(w.get("reason") or "写入失败")))
 
     # ------------------------------------------------------------ 自学习接口
+    def _model_report_safe(self) -> dict:
+        try:
+            return self.model.report()
+        except Exception as _e:
+            self._err("model.report", _e)
+            return {}
+
     def learn_report(self) -> dict:
         if time.time() - self._learn_cache_at > 20:
             try:
                 self._learn_cache = self.learner.report(bool(hw.power_status().get("ac")))
             except Exception:
                 self._learn_cache = {}
+            try:
+                self._learn_cache["model"] = self.model.report()
+            except Exception as _e:
+                self._err("model.report", _e)
+                self._learn_cache["model"] = {"samples": 0, "active": False}
             self._learn_cache_at = time.time()
         return self._learn_cache
 
@@ -851,6 +928,12 @@ class Manager:
             self.learner.reset()
         except Exception:
             pass
+        # 模型不清 = 清完还是被模型改档，「回到出厂判定」就成了假回执
+        try:
+            self.model.reset()
+        except Exception as _e:
+            self._err("model.reset", _e)
+        self._learn_cache_at = 0.0
         self.current = None
         self.apply(self.detect(), reason="学习数据已清空")
 
@@ -965,6 +1048,10 @@ class Manager:
             "learn_rules": len(self.learner.data.get("rules", {})),
             "learn_hours": round(int(self.learner.data.get("uptime_seconds", 0)) / 3600.0, 2),
             "learn_switches": int(self.learner.data.get("switches", 0)),
+            # 在线模型诊断位（面板不渲染，供 CLI / 排障看）：samples=累计教导次数，
+            # suggested=本拍模型是否改了档位。不进 UI —— 面板刚做过信息降噪。
+            "model_samples": self._model_report_safe().get("samples", 0),
+            "model_suggest": self._model_suggest,
             "autostart": bool(config.autostart_enabled()),
             "load": self.last_summary or {},
             "load_state": (self.last_summary or {}).get("state", ""),

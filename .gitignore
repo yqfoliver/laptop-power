@@ -6,6 +6,9 @@ config.json.bak
 learn.json
 learn.json.bak
 learn.json.old
+model.json
+model.json.bak
+model.json.old
 battery_care.json
 clamshell.json
 thermal_saved.json

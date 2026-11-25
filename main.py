@@ -693,6 +693,10 @@ def on_tray_cmd(mid, url):
             txt += ("\n\n自学习\n观察 %.1f 小时 · 切档 %d 次\n已记住 %d 条程序规则"
                     % (lr.get("hours", 0), lr.get("switches", 0), lr.get("rules_n", len(lr.get("rules", []))))
                     + ("" if lr.get("rules") else "（还没有，手动选几次档位试试）"))
+            # 场景模型：只有用户主动点「本机信息」才显示，自动行为一律静默
+            _mr = lr.get("model") or {}
+            if _mr.get("samples"):
+                txt += "\n场景模型：已学 %d 次纠正" % _mr["samples"]
             if _TRAY[0]:
                 _TRAY[0].notify("本机信息", txt[:200])
         except Exception:

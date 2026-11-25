@@ -41,15 +41,20 @@ def main():
                          creationflags=DETACHED | NEW_GROUP, close_fds=True)
     print("已拉起 pid:", p.pid)
 
+    # 系统代理会把 127.0.0.1 的请求掐成 502 —— 部署验证必须绕开代理，
+    # 否则「面板未就绪」是假的，实际是脚本自己被代理坑了。
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     ok = False
     for i in range(25):
         time.sleep(1)
         try:
-            d = json.load(urllib.request.urlopen(
+            d = json.load(opener.open(
                 "http://127.0.0.1:8753/api/status", timeout=3))
             if "battery_info" in d and "care" in d["battery_info"]:
                 print("面板已就绪（第 %d 秒）" % (i + 1))
                 print("充电上限行:", d["battery_info"]["care"].get("charge_line"))
+                print("模型样本:", d.get("model_samples"),
+                      "本拍建议:", d.get("model_suggest") or "无")
                 ok = True
                 break
         except Exception:

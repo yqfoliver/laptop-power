@@ -30,6 +30,8 @@ cmd = [
     # 离电规律判定（batterycare 里静态 import；显式声明只为防静态分析漏掉，
     # 漏了的表现是「出门前充满」永远不触发，且不报错）
     "--hidden-import", "lp.departure",
+    # 上下文在线学习模型（零依赖纯 Python；漏了不报错，只静默退化成不学习）
+    "--hidden-import", "lp.onlinemodel",
     "--clean", "-y",
     "main.py",
 ]
