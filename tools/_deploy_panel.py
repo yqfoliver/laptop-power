@@ -59,6 +59,8 @@ def main():
                 print("GPU 意图:", gp.get("intent") or "自动",
                       "G-Helper:", gp.get("ghelper"),
                       "eco 让出:", gp.get("eco_suspended"))
+                print("开机自启:", d.get("autostart"),
+                      "版本:", d.get("app_version"))
                 ok = True
                 break
         except Exception:

@@ -17,6 +17,7 @@ import sys
 
 from . import algo, config, hw, powercfgctl as pc
 from . import powrprof as pp
+from . import __version__ as APP_VERSION
 from .algo import LoadTracker, SwitchGovernor, build_reason
 from .alloc import ACTION_CN, VERDICT_CN, PowerAllocator
 from .battery import BatteryMonitor
@@ -1059,6 +1060,7 @@ class Manager:
             "model_samples": self._model_report_safe().get("samples", 0),
             "model_suggest": self._model_suggest,
             "autostart": bool(config.autostart_enabled()),
+            "app_version": APP_VERSION,
             "load": self.last_summary or {},
             "load_state": (self.last_summary or {}).get("state", ""),
             "busy": (self.last_summary or {}).get("busy", 0),

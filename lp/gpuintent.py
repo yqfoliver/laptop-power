@@ -33,7 +33,9 @@ APP_ROOT = (os.path.dirname(os.path.abspath(sys.executable))
             else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 INTENT_PATH = os.path.join(APP_ROOT, "gpu_intent.json")
 
-GH_PROCS = ("ghelper.exe", "g-helper.exe")
+# 本机派生的 GHelperDCS（离电省电版）用的是同一个 ATKACPI 寄存器，
+# 进程名不同但同样必须让出 GPU Eco 写权限 —— 漏了它两个程序会抢同一条通道。
+GH_PROCS = ("ghelper.exe", "g-helper.exe", "ghelperdcs.exe")
 _VALID = ("", "igpu", "dgpu")
 
 

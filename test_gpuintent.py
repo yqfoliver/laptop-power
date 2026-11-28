@@ -86,6 +86,8 @@ def test_ghelper_detect():
     print("== 共存探测 ==")
     ok(ghelper_running({"ghelper.exe": 1}), "识别 ghelper.exe")
     ok(ghelper_running({"GHelper.EXE": 1}), "大小写不敏感")
+    ok(ghelper_running({"ghelperdcs.exe": 1}), "识别本机派生的 GHelperDCS")
+    ok(ghelper_running({"GHELPERDCS.EXE": 1}), "GHelperDCS 大小写不敏感")
     ok(not ghelper_running({"explorer.exe": 1}), "普通进程不误报")
     ok(not ghelper_running(None), "探测失败不误报")
 

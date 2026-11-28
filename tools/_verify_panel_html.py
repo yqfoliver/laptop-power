@@ -33,9 +33,10 @@ try:
     print("面板就绪（第 %d 秒）" % (i + 1))
     ok = True
 
-    def chk(cond, msg):
+    def chk(cond, msg, extra=None):
         global ok
-        print(("  OK  " if cond else "  FAIL") + " " + msg)
+        print(("  OK  " if cond else "  FAIL") + " " + msg
+              + ("" if extra is None else "  << %r" % (extra,)))
         ok = ok and bool(cond)
 
     chk('id="battHw"' not in html, "新 HTML：battHw 行已删")
@@ -43,6 +44,13 @@ try:
     chk("已限帧 " in html, "新 HTML：限帧信号条件显示在场")
     chk("充电器测定中 · 至少供得起" in html and "只是下界，不是额定功率" not in html,
         "新 HTML：测定中文案已压成一行（2026-11-13）")
+    # 开机自启（2026-11-28）：默认关闭、勾选框接线、状态字段在线
+    chk('id="autoStartChk"' in html, "新 HTML：开机自启勾选框在场")
+    chk("function renderAutoStart" in html and '"/api/autostart"' in html,
+        "新 HTML：勾选框渲染与接口都已接线")
+    chk(st.get("autostart") is False, "status：开机自启实测为关（默认不开启）",
+        st.get("autostart"))
+    chk(bool(st.get("app_version")), "status：版本字段在线", st.get("app_version"))
     bi = st.get("battery_info") or {}
     need = ["percent", "health_pct", "capacity_mwh", "full_mwh", "charging",
             "discharging", "rate_avg_w", "display_hz", "display_changed",

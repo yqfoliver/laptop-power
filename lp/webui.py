@@ -301,11 +301,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, mgr.status())
         elif path == "/api/autostart":
             from . import config as cfgmod
-            on = bool(data.get("on", False))
-            on = cfgmod.set_autostart(on)
-            mgr.cfg["autostart"] = on
-            cfgmod.save(mgr.cfg)
-            self._json(200, {"ok": on, "enabled": cfgmod.autostart_enabled()})
+            want = bool(data.get("on", False))
+            ok = cfgmod.set_autostart(want)
+            enabled = bool(cfgmod.autostart_enabled())
+            # set_autostart 返回的是「操作是否成功」，不是「目标状态」。
+            # 旧代码把 ok 当成 on 写回配置：POST on:false 反而把 config 写成
+            # true —— 面板显示关、配置说开，下次托盘开关又会把它反向打开。
+            # 回执一律以系统实测为准，失败时 ok=False 让前端把勾选框弹回去。
+            if ok:
+                mgr.cfg["autostart"] = enabled
+                cfgmod.save(mgr.cfg)
+            self._json(200, {"ok": bool(ok) and (enabled == want),
+                             "enabled": enabled})
         elif path == "/api/learn_reset":
             mgr.learn_reset()
             self._json(200, mgr.learn_report())

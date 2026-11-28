@@ -78,6 +78,23 @@
   button.btn:disabled{opacity:.45;cursor:default}
   button.btn:disabled:hover{border-color:var(--border)}
 
+  /* 开机自启（2026-11-28）：仿 G-Helper 设置页的方形蓝色勾选框。
+     默认不勾 —— 与 GHelperDCS 同时开机自启会抢 ATKACPI，故原程序默认关闭。 */
+  .bootrow{display:flex;align-items:center;gap:10px;padding:6px 10px}
+  .bootrow .hint{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bootrow .verline{margin-left:auto;font-size:10px;color:var(--muted);opacity:.75;white-space:nowrap}
+  .chk{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none;
+       font-size:11.5px;color:var(--text);flex:none}
+  .chk input{appearance:none;-webkit-appearance:none;width:15px;height:15px;margin:0;
+       border:1px solid var(--border);border-radius:3px;background:var(--card2);
+       cursor:pointer;position:relative;flex:none}
+  .chk input:checked{background:var(--accent);border-color:var(--accent)}
+  .chk input:checked::after{content:"";position:absolute;left:4px;top:1px;
+       width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;
+       transform:rotate(42deg)}
+  .chk input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .bootrow .hint.warn{color:var(--amber)}
+
 </style>
 <script>
 /* ============ 多标签互斥：同一时刻只留一个面板标签，重复的自动关闭 ============ */
@@ -222,6 +239,14 @@
   </div>
   </div>
 
+  <div class="card bootrow" id="bootRow">
+    <label class="chk" for="autoStartChk">
+      <input type="checkbox" id="autoStartChk"><span>开机自启</span>
+    </label>
+    <span class="hint" id="bootNote">默认关闭 · 避免与 G-Helper 同时启动</span>
+    <span class="verline" id="verLine">版本 —</span>
+  </div>
+
 </div>
 
 <script>
@@ -321,7 +346,58 @@ function render(){
   renderThermal();
   renderAlloc();
   renderModes();
+  renderAutoStart();
 }
+
+/* 开机自启（2026-11-28）：默认关闭，避免与 G-Helper / GHelperDCS 抢 ATKACPI。
+   两条铁律：① 轮询只更新 checked、绝不重建 input（重建会和用户抢鼠标，
+   mousedown 的元素被移走 ⇒ click 丢失）；② 回执绑 /api/autostart 的真实
+   返回值，且带有效期 —— 否则下一拍轮询就把「已开启」擦掉，或写失败也报成功。 */
+let bootLocal = null;          // 用户刚点过的值（在有效期内压过轮询）
+let bootLocalUntil = 0;
+let bootMsg = "", bootMsgUntil = 0;
+
+function renderAutoStart(){
+  const cb = document.getElementById("autoStartChk");
+  const note = document.getElementById("bootNote");
+  const ver = document.getElementById("verLine");
+  if(!cb || !note) return;
+  const live = Date.now() < bootLocalUntil;
+  const on = live ? bootLocal : !!state.autostart;
+  if(cb.checked !== on) cb.checked = on;
+  if(Date.now() < bootMsgUntil){
+    note.textContent = bootMsg;
+    note.classList.toggle("warn", /失败|没成功/.test(bootMsg));
+  }else{
+    note.textContent = "默认关闭 · 避免与 G-Helper 同时启动";
+    note.classList.remove("warn");
+  }
+  if(ver && state.app_version) ver.textContent = "版本 " + state.app_version;
+}
+
+document.getElementById("autoStartChk").onchange = async function(){
+  const cb = this;
+  const want = cb.checked;
+  bootLocal = want;
+  bootLocalUntil = Date.now() + 6000;      // 6 秒内不被旧 status 覆盖
+  try{
+    const r = await post("/api/autostart", {on: want});
+    const real = !!r.enabled;
+    if(!r.ok || real !== want){
+      bootLocal = real; cb.checked = real;
+      bootMsg = "设置没成功，已还原为" + (real ? "开启" : "关闭");
+    }else{
+      bootLocal = real;
+      bootMsg = real ? "已开启开机自启" : "已关闭开机自启";
+    }
+  }catch(e){
+    bootLocal = !want; cb.checked = !want;
+    bootMsg = "设置失败：" + ((e && e.message) || e);
+  }
+  bootMsgUntil = Date.now() + 6000;
+  renderAutoStart();
+  tick();
+};
 
 function renderBatt(){
   const B = state.battery_info||{};

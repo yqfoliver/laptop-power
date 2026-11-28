@@ -54,6 +54,19 @@ def main(argv=None) -> int:
 
     cfg = config.load()
 
+    # 开机自启闸门（2026-11-28）：Run 键 / vbs / 计划任务 / 启动文件夹快捷方式
+    # 这四条通道拉起进程时都带 --autostart，手动双击不带。用户把「开机自启」
+    # 关掉后，即使系统里还残留着我们删不掉的自启项（禁用计划任务需要管理员
+    # 权限，部分环境连 schtasks 都被策略拦），被拉起也要立刻退出 —— 否则会
+    # 和 G-Helper / GHelperDCS 同时开机，抢同一条 ATKACPI 通道。
+    # 这道闸门不依赖任何系统写入权限，是最后一道、也是唯一必然生效的兜底。
+    if "--autostart" in argv and not bool(cfg.get("autostart", False)):
+        try:
+            _log_boot("开机自启已关闭，--autostart 拉起被闸门拦下")
+        except Exception:
+            pass
+        return 0
+
     # ------------------------------------------------------- WebView2 面板子进程
     # 早于一切重量级逻辑：这个模式只负责开一个承载 WebView2 的窗口，
     # 不碰电源、不碰托盘、不写全局变量，父进程没了就自己退出。
@@ -600,8 +613,11 @@ def tray_menu(mgr):
         # 曾写成 `not st.get("auto")`，结果开着不打勾、关着反倒打勾，状态读反。
         (traylib.MENU_AUTO, "自动判定：%s" % ("开" if st.get("auto") else "关"),
          bool(st.get("auto"))),
-        (traylib.MENU_AUTOSTART, "开机自启：%s" % ("开" if _AUTO[0] else "关"),
-         bool(_AUTO[0])),
+        # 用 status() 的实测值而不是缓存 _AUTO[0]：面板里勾选/取消后，
+        # 托盘菜单必须立刻说真话（否则两个入口会显示互相矛盾的状态）。
+        (traylib.MENU_AUTOSTART,
+         "开机自启：%s" % ("开" if st.get("autostart") else "关"),
+         bool(st.get("autostart"))),
         (traylib.MENU_QUIT, "退出", False),
     ]
 
@@ -708,12 +724,16 @@ def on_tray_cmd(mid, url):
 def toggle_autostart(mgr) -> bool:
     """托盘里开关开机自启"""
     from lp import config
-    on = not _AUTO[0]
+    # 同样以实测为准：面板刚取消过自启时，_AUTO[0] 可能是旧值，取反会
+    # 反向打开（「我只想看看怎么是开的」的反向坑）。
+    on = not config.autostart_enabled()
     ok = config.set_autostart(on)
+    enabled = config.autostart_enabled()
     if ok:
-        mgr.cfg["autostart"] = on
+        mgr.cfg["autostart"] = enabled
         config.save(mgr.cfg)
-    _AUTO[0] = ok and on
+    _AUTO[0] = bool(ok) and enabled
+    on = enabled
     if _TRAY[0]:
         try:
             # 气泡必须反映**真实结果**：以前不管 set_autostart 成没成都报「已开启」，

@@ -568,7 +568,58 @@ function next4() {
   ok(/G-Helper/.test(el("gpLine").textContent),
      "G-Helper 在跑时面板说清 GPU 电源归谁管", el("gpLine").textContent);
 
-  finish();
+  /* ---------------------------------------------- 11.7 开机自启勾选框 */
+  console.log("\n== 11.7 开机自启：默认不勾 / 接线 / 回执说真话 ==");
+  const cb = el("autoStartChk");
+  ok(cb !== null, "页面有开机自启勾选框");
+  ok(typeof cb.onchange === "function", "勾选框 onchange 已接线（不是写了没接）");
+  clock.off = 0;
+  const pOff = basePayload({ autostart: false, app_version: "1.0.0" });
+  load(pOff);
+  cb.checked = false;
+  T.render(T.getState());
+  ok(cb.checked === false, "自启关闭时默认不勾选");
+  ok(/默认关闭/.test(el("bootNote").textContent), "说明行写明默认关闭避免冲突",
+     el("bootNote").textContent);
+  ok(/1\.0\.0/.test(el("verLine").textContent), "版本号取自 status",
+     el("verLine").textContent);
+  load(basePayload({ autostart: true, app_version: "1.0.0" }));
+  T.render(T.getState());
+  ok(cb.checked === true, "自启开启时勾选框跟着实测状态点亮");
+
+  // 点击 → 发 /api/autostart；后端失败时必须弹回，不能假装成功
+  clock.off = 0;
+  load(basePayload({ autostart: false, app_version: "1.0.0" }));
+  T.render(T.getState());
+  cb.checked = true;
+  net.calls.length = 0;
+  const rFail = { ok: false, enabled: false };
+  const pRoute = basePayload({ autostart: false });
+  pRoute.__routes = { "/api/autostart": rFail };
+  net.payload = pRoute;
+  const before = cb;
+  before.onchange.call(before).then(() => {
+    ok(net.calls.some((c) => c.url === "/api/autostart" &&
+        /"on":true/.test((c.opt.body || "").replace(/\s/g, ""))),
+       "勾选发出 /api/autostart {on:true}", net.calls.map((c) => c.url));
+    ok(cb.checked === false, "后端回执失败 → 勾选框弹回，不假装成功");
+    ok(/没成功|失败/.test(el("bootNote").textContent), "失败要说出来",
+       el("bootNote").textContent);
+
+    // 成功路径：回执 enabled:true 时保持勾选并给正向提示
+    clock.off = 0;
+    cb.checked = true;
+    const rOk = { ok: true, enabled: true };
+    const pOk = basePayload({ autostart: false });
+    pOk.__routes = { "/api/autostart": rOk };
+    net.payload = pOk;
+    return cb.onchange.call(cb);
+  }).then(() => {
+    ok(cb.checked === true, "后端回执成功 → 保持勾选");
+    ok(/已开启/.test(el("bootNote").textContent), "成功时给正向回执",
+       el("bootNote").textContent);
+    finish();
+  }).catch((e) => { ok(false, "开机自启点击链抛异常：" + e); finish(); });
 }
 
 function finish() {

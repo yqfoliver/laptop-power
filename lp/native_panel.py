@@ -199,7 +199,7 @@ BTN_H = 40
 
 # 逻辑尺寸（1x 基准），实际窗口 = 这些值 × DPI 缩放，并夹到工作区内
 TOTAL_W = 432
-TOTAL_H = 818
+TOTAL_H = 850          # +32：底部新增「开机自启」勾选行
 
 
 def _lo_word(v):
@@ -502,6 +502,26 @@ class NativePanel:
                     webui.open_browser(self.web_url or "http://127.0.0.1:8753/")
                 except Exception:
                     pass
+            threading.Thread(target=run, daemon=True).start()
+        elif bid == "autostart":
+            def run():
+                try:
+                    from . import config
+                    want = not bool((self._snap or {}).get("autostart"))
+                    ok = config.set_autostart(want)
+                    enabled = config.autostart_enabled()
+                    if ok:
+                        mgr.cfg["autostart"] = enabled
+                        config.save(mgr.cfg)
+                    # 立即刷新快照：不等下一拍，勾/取消的视觉回执必须绑真实结果
+                    self._snap["autostart"] = enabled
+                except Exception:
+                    pass
+                if self.hwnd:
+                    try:
+                        _u.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)
+                    except Exception:
+                        pass
             threading.Thread(target=run, daemon=True).start()
 
     # ------------------------------------------------------ GDI 工具
@@ -875,6 +895,34 @@ class NativePanel:
             self._text(hdc, txt, C_SUB,
                        RECT(rect.left, rect.top, rect.right, rect.bottom),
                        size_px=S(11), flags=DT_SINGLELINE | DT_VCENTER | DT_CENTER)
+
+        # ------------------------------------------------ 开机自启勾选行
+        # 仿 G-Helper 设置页：方形勾选框 + 文字 + 右侧版本。默认不勾 ——
+        # 与 GHelperDCS 同时开机自启会抢 ATKACPI。状态一律取 status() 的
+        # 实测值，点击后由 _sample_worker 下一拍刷新，失败不会假装成功。
+        by2 = t + S(34) + S(8)
+        row = RECT(pad, by2, W - pad, by2 + S(24))
+        self._btns.append(_Btn("autostart", row))
+        cb = RECT(pad + S(2), by2 + S(4), pad + S(18), by2 + S(20))
+        on = bool(snap.get("autostart"))
+        self._fill(hdc, C_BLUE if on else C_CARD_HI,
+                   cb.left, cb.top, cb.right, cb.bottom, radius=S(3))
+        if on:
+            self._text(hdc, "✓", C_BG,
+                       RECT(cb.left, cb.top - S(1), cb.right, cb.bottom),
+                       size_px=S(12), weight=FW_BOLD,
+                       flags=DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX)
+        else:
+            # 未勾选时画一圈边框，和「已勾选」在像素上明确区分
+            self._fill(hdc, C_CARD, cb.left + S(2), cb.top + S(2),
+                       cb.right - S(2), cb.bottom - S(2), radius=S(2))
+        self._text(hdc, "开机自启", C_TXT if on else C_SUB,
+                   RECT(cb.right + S(8), row.top, cb.right + S(96), row.bottom),
+                   size_px=S(11), flags=DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX)
+        self._text(hdc, "版本 " + str(snap.get("app_version") or "—"), C_DIM,
+                   RECT(W - pad - S(120), row.top, W - pad, row.bottom),
+                   size_px=S(10),
+                   flags=DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX)
 
     # ------------------------------------------------------ 电池 / 续航卡
     def _draw_battery(self, hdc, W, pad, y, card_h, S, bi, ac, ge=None):
