@@ -16,6 +16,8 @@ thermal_saved.json.tmp
 hwprofile.json
 hwprofile.json.tmp
 gpupick.json
+gpu_intent.json
+gpu_intent.json.bak
 gpupick.json.tmp
 pd_supply.json
 pd_supply.json.tmp

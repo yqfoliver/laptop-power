@@ -60,6 +60,9 @@ class GpuEco:
         self._last_note = ""
         self._dbg = ""               # 最近一次读失败的原因（诊断用）
         self._ext_display = False    # 最近一次 tick 探测到的外接显示器直连状态
+        # G-Helper 共存仲裁（2026-11-28）：它在跑时本模块让出 ATKACPI 写权限。
+        # 只读仍可用（UI 要显示真实 eco），但 tick/restore/睡眠兜底都不写。
+        self.suspended = False
 
     # -------------------------------------------------- 通道
     def _a(self):
@@ -176,6 +179,10 @@ class GpuEco:
         # 外接屏状态是纯观测，先记一笔 —— 即便功能关闭 / 平衡档也要更新，
         # 否则 report()/mode() 会沿用上一次的陈旧值（外接屏早已拔掉仍报强制点亮）
         self._ext_display = bool(ext_display_connected)
+        if self.suspended:
+            # G-Helper 在跑：同一个 ATKACPI 通道由它独占，本模块一个字节都不写。
+            # 连「enabled=False 时还原」也不能做 —— 那同样是在抢硬件状态。
+            return
         if not self.enabled:
             if self._applied == 1:
                 self.set(0)          # 用户关了功能 → 还原独显
@@ -238,7 +245,7 @@ class GpuEco:
         不能做耗时的回读等待（本机会阻塞系统的挂起流程）。是否真生效留给
         唤醒后的 tick / resume 重探兜底。功能被用户关闭时不碰（尊重其设置）。
         """
-        if not self.enabled:
+        if not self.enabled or self.suspended:
             return
         try:
             if self.read() == 1:
@@ -254,7 +261,7 @@ class GpuEco:
         离电状态下固件有可能拒绝给独显上电（尚未证实），那种情况下
         独显会保持断电到下次插电 —— tick(on_ac=True) 会把它们拉回来。
         """
-        if self._applied != 1:
+        if self.suspended or self._applied != 1:
             return False
         for _ in range(3):
             if self.set(0):
@@ -268,6 +275,7 @@ class GpuEco:
         cur = self.read()                        # 只读一次，eco 与 mode 必然自洽
         return {
             "enabled": self.enabled,
+            "suspended": self.suspended,         # G-Helper 在跑，本软件让出写权限
             "eco": cur,                          # 1=断电 0=活动 None=读不到
             "mode": self._mode_of(cur),          # 三态语义：none/eco/standard/forced_standard
             "has_dgpu": self.has_dgpu,

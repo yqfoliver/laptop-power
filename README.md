@@ -119,6 +119,18 @@ CPU+GPU —— 而独显最低也要 35 W 起，加上 CPU 必然超支，所以
 
 插电游戏时，把 CPU 的瓦数让给独显：按实测功耗动态调 CPU 上限，知道什么时候该让、也知道什么时候该停（GPU 到达能效甜点后收手）。
 
+### 「用独显」与 G-Helper 共存
+
+Type-C 弱供电档会强制核显，以前点「用独显」只写 Windows 图形首选项（下次启动才生效），
+硬件却在 ACPI 层被断电，于是出现「点了独显、GPU 没起来」。现在按钮会同时做三件事：
+写图形偏好、**立即把独显恢复并回读校验**、把「我要独显」的意图落盘（重启不丢），
+之后 weak 档不再断电，直到点「交回系统」。「用核显」同理，插电也按省电断电，
+但正在渲染的程序不受影响。
+
+G-Helper 与本软件写的是同一个 ATKACPI 通道（GPUEcoROG `0x00090020`）。检测到它在跑时，
+本软件**让出 GPU 电源写权限**（连退出还原也不碰），只保留 PD 供电学习、档位和电池养护；
+面板会显示「GPU 由 G-Helper 管」。GPU 模式请在 G-Helper 的 Standard / Ultimate 里切。
+
 ### 面板
 
 顶部判定当前前台程序，中间三个档位卡（游戏/办公/续航），下面是电池续航、散热与风扇、功耗分配、核显优先卡片与 Type-C 供电余量。
@@ -217,7 +229,7 @@ schtasks /create /tn "LaptopPowerAuto" /xml "LaptopPowerAuto-task.xml" /f
 ## 目录结构
 
 ```
-lp/          核心模块（36 个）
+lp/          核心模块（37 个）
   manager.py   档位判定 + 巡检循环 + 限频自愈看门狗
   hwprofile.py 硬件自适应：本机现测 + 实测峰值学习（不带任何一台机器的标定值）
   onlinemodel.py 上下文在线学习模型（公有领域算法、零依赖、KB 级权重）
@@ -225,6 +237,7 @@ lp/          核心模块（36 个）
   pdbudget.py  Type-C 供电预算控制器
   alloc.py     插电游戏功耗分配器
   gpupick.py   核显优先调度（Windows 图形首选项）
+  gpuintent.py 显式 GPU 意图 + G-Helper 共存仲裁（同一个 ATKACPI 通道不抢写）
   power.py     PDH / NVML 采集
   atkacpi.py   华硕 ATK 内核接口
   powrprof.py  电源计划直调（比 powercfg 快 400 倍）

@@ -32,6 +32,8 @@ cmd = [
     "--hidden-import", "lp.departure",
     # 上下文在线学习模型（零依赖纯 Python；漏了不报错，只静默退化成不学习）
     "--hidden-import", "lp.onlinemodel",
+    # GPU 显式意图 + G-Helper 共存仲裁（漏了不报错，只静默退化成抢硬件）
+    "--hidden-import", "lp.gpuintent",
     "--clean", "-y",
     "main.py",
 ]

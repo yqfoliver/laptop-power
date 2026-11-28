@@ -55,6 +55,10 @@ def main():
                 print("充电上限行:", d["battery_info"]["care"].get("charge_line"))
                 print("模型样本:", d.get("model_samples"),
                       "本拍建议:", d.get("model_suggest") or "无")
+                gp = d.get("gpupick") or {}
+                print("GPU 意图:", gp.get("intent") or "自动",
+                      "G-Helper:", gp.get("ghelper"),
+                      "eco 让出:", gp.get("eco_suspended"))
                 ok = True
                 break
         except Exception:

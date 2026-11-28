@@ -544,6 +544,30 @@ function next4() {
   ok(/已提前放开充满/.test(el("chgLine").textContent),
      "已按出门时间放开上限时要说出来", el("chgLine").textContent);
 
+  /* ---------------------------------------------- 11.6 独显按钮必须说真话 */
+  console.log("\n== 11.6 Type-C 独显：硬件状态与回执必须被显示 ==");
+  const pGpu = basePayload();
+  pGpu.gpupick = Object.assign({}, pGpu.gpupick, {
+    intent: "dgpu", ghelper: false, intent_restore: "独显已恢复（回读确认）",
+    current: Object.assign({}, pGpu.gpupick.current,
+      { now: { which: "igpu", why: "off", eco: 1 } }),
+  });
+  load(pGpu);
+  T.render(T.getState());
+  ok(/独显已断电/.test(el("gpNow").textContent),
+     "eco=1 时右上角写「独显已断电」，不再误报「当前核显」", el("gpNow").textContent);
+  ok(/独显断电/.test(el("gpLine").textContent)
+     && /指定独显/.test(el("gpLine").textContent)
+     && /回读确认/.test(el("gpLine").textContent),
+     "偏好 + 硬件回执都要出现在同一行", el("gpLine").textContent);
+
+  const pGh = basePayload();
+  pGh.gpupick = Object.assign({}, pGh.gpupick, { ghelper: true, intent: "dgpu" });
+  load(pGh);
+  T.render(T.getState());
+  ok(/G-Helper/.test(el("gpLine").textContent),
+     "G-Helper 在跑时面板说清 GPU 电源归谁管", el("gpLine").textContent);
+
   finish();
 }
 

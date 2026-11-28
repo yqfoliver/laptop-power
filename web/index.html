@@ -704,8 +704,12 @@ function renderGpuPick(){
   // 放在所有 return 之前 —— 调度关闭、无前台程序等状态下，这条读数一样要有。
   const now = cur.now || {};
   const nowEl = document.getElementById("gpNow");
-  nowEl.textContent = ({dgpu:"当前独显", igpu:"当前核显"})[now.which] || "当前 —";
-  nowEl.style.color = now.which === "dgpu" ? "var(--amber)"
+  // eco=1 是 ACPI 断电的硬事实，比利用率推断更可信，必须优先显示：
+  // 否则「点了独显但没起来」时面板还写着「当前核显」，用户看不出哪里坏了。
+  nowEl.textContent = now.eco === 1 ? "独显已断电"
+    : ({dgpu:"当前独显", igpu:"当前核显"})[now.which] || "当前 —";
+  nowEl.style.color = now.eco === 1 ? "var(--amber)"
+    : now.which === "dgpu" ? "var(--amber)"
     : now.which === "igpu" ? "var(--green)" : "var(--muted)";
   // 自动判定为主：手动按钮只在「自动说了不算」或「有手动设定要撤销」时出现。
   // 提示一律并进原有的那行 hint —— 面板总高是校准过的，多一行就会溢出滚动条。
@@ -729,19 +733,29 @@ function renderGpuPick(){
     show(document.getElementById("gpIgpu"), false);
     show(document.getElementById("gpDgpu"), false);
     show(document.getElementById("gpAuto"), false);
-    line.textContent = (cur.process && cur.src === "user")
-      ? ("调度未启用 · " + cur.process + " 已手动钉「" +
-         (cur.mode === "dgpu" ? "走独显" : "走核显") + "」")
-      : "核显优先调度未启用";
+    line.textContent = g.ghelper ? "GPU 由 G-Helper 管（本软件不抢）"
+      : (cur.process && cur.src === "user")
+        ? ("调度未启用 · " + cur.process + " 已手动钉「" +
+           (cur.mode === "dgpu" ? "走独显" : "走核显") + "」")
+        : "核显优先调度未启用";
     return;
   }
   const mm = {igpu:"走核显", dgpu:"走独显"};
   v.textContent = mm[cur.mode] || "不干预";
   v.style.color = cur.mode==="igpu" ? "var(--green)" : (cur.mode==="dgpu" ? "var(--amber)" : "var(--muted)");
   const src = {user:"你手动指定", probe:"实测结论", builtin:"内置名单"}[cur.src] || "名单外";
-  line.textContent = (cur.process || "无前台程序") + " · " + src +
-    (cur.note ? (" · " + cur.note) : "") + " · 下次启动生效" +
-    (window.__gpExtra || "");
+  // 硬件事实与回执放前面：注册表「下次启动生效」是次要信息，
+  // 别把「独显没电」「G-Helper 在管」挤到看不见。
+  const bits = [];
+  if (now.eco === 1) bits.push("独显断电");
+  if (g.ghelper) bits.push("GPU 由 G-Helper 管");
+  else if (g.intent === "dgpu" || g.intent === "igpu") {
+    bits.push(g.intent === "dgpu" ? "指定独显" : "指定核显");
+    if (g.intent_restore) bits.push(g.intent_restore);
+  }
+  const detail = (cur.process || "无前台程序") + " · " + src +
+    (cur.note ? (" · " + cur.note) : "") + " · 下次启动生效" + (window.__gpExtra || "");
+  line.textContent = bits.length ? (bits.join(" · ") + " · " + detail) : detail;
 }
 async function gpSet(m){
   try{ await post("/api/gpupick_set",{mode:m}); }

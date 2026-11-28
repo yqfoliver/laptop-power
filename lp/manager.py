@@ -24,6 +24,7 @@ from .batterycare import BatteryCare
 from .brightness import BrightnessCtl
 from .clamshell import ClamshellCtl
 from .display import DisplayCtl
+from .gpuintent import GpuIntent, ghelper_running
 from .learner import Learner
 from .onlinemodel import OnlineModel, make_context
 from .nvmlctl import Nvml, PM_MAXIMUM, PM_MINIMUM
@@ -216,6 +217,11 @@ class Manager:
         from .gpueco import GpuEco
         self.gpu_eco = GpuEco()
         self.gpu_eco.enabled = bool(cfg.get("gpu_eco_auto", True))
+        # 显式 GPU 意图（「用独显」不能被 weak 档下一拍断电）。落盘不丢，
+        # 但「交回系统」会清空；G-Helper 在跑时整个 Eco 写权限让出去。
+        self.gpu_intent = GpuIntent(path=os.path.join(APP_ROOT, "gpu_intent.json"))
+        self._ghelper_active = False
+        self._ghelper_at = 0.0
         # 睡眠/唤醒重探：系统挂起前点亮独显、唤醒后强制重探硬件档案，
         # 避免带着 eco=1 进睡眠 → 唤醒后独显不可见被误判纯核显机（见 on_resume）
         self._needs_reprobe = False
@@ -2011,6 +2017,25 @@ class Manager:
             pass
 
     # -------------------------------------------------------- 独显 Eco 断电
+    def _ghelper_check(self) -> bool:
+        """G-Helper 是否在跑（10 秒缓存，避免每拍全量枚举进程）。
+
+        两个程序写同一个 ATKACPI 通道（GPUEcoROG 0x00090020），同时写会
+        互相覆盖。检测到它就让出写权限：GPU 模式由 G-Helper 管，本软件
+        只保留 PD 供电学习、档位与电池养护。进程刚起来/刚退出最多 10 秒
+        完成切换，面板上会如实显示。
+        """
+        now = time.time()
+        if now - getattr(self, "_ghelper_at", 0.0) < 10.0:
+            return bool(getattr(self, "_ghelper_active", False))
+        try:
+            self._ghelper_active = ghelper_running(hw.list_processes())
+        except Exception as _e:
+            self._err("ghelper.detect", _e)
+            # 探测失败保持上一次结论，不把「读不到」当成「没在跑」而抢写。
+        self._ghelper_at = now
+        return bool(self._ghelper_active)
+
     def _dgpu_busy(self) -> bool:
         """独显是否正在/刚刚在出力（有程序靠它渲染）。
 
@@ -2042,9 +2067,11 @@ class Manager:
         此时它已从 PnP 消失，利用率根本读不到。
         两样都读不到时返回空 which，前端显示「—」——不猜。
         """
+        eco = None
         try:
-            if int(self.gpu_eco.read() or 0) == 1:
-                return {"which": "igpu", "why": "off"}
+            eco = self.gpu_eco.read()
+            if int(eco or 0) == 1:
+                return {"which": "igpu", "why": "off", "eco": 1}
         except Exception:
             pass
         p: dict = {}
@@ -2061,7 +2088,7 @@ class Manager:
         except Exception:
             busy = False
         return {"which": "dgpu" if busy else "igpu",
-                "why": "busy" if busy else "idle"}
+                "why": "busy" if busy else "idle", "eco": eco}
 
     def _gpu_eco_tick(self, st: dict) -> None:
         """离电时把独显 ACPI 断电（借鉴 GHelper GPU Eco），插电还原。
@@ -2078,16 +2105,25 @@ class Manager:
         """
         ge = self.gpu_eco
         ge.enabled = bool(self.cfg.get("gpu_eco_auto", True))
+        # 共存仲裁先于一切：G-Helper 在跑就让出写权限，只读一次也不做。
+        ge.suspended = self._ghelper_check()
+        if ge.suspended:
+            return
+        want = self.gpu_intent.get()
         tier_off = False
         try:
             # 无核显机型不断电：断掉独显就没有输出设备了（黑屏）
-            tier_off = (bool(self.pd_tier_policy().get("force_igpu"))
+            # 用户显式点了「用独显」时，weak 档不再强制断电 —— 这正是
+            # Type-C 下「点了独显却起不来」的根因（注册表写了、硬件没电）。
+            tier_off = (want != "dgpu"
+                        and bool(self.pd_tier_policy().get("force_igpu"))
                         and bool(st.get("ac")) and self._igpu_available())
         except Exception as _e:
             self._err("gpueco.force_off", _e)
-        force_off = tier_off
-        if tier_off and self._dgpu_busy():
-            # 忙：已断的保持断（下次启动的注册表偏好早已写好），在用的保持用
+        # 「用核显」是全局意图：插电也按省电断电（仍受忙闸与外接屏护栏约束）。
+        force_off = bool(tier_off or want == "igpu")
+        if force_off and self._dgpu_busy():
+            # 忙：已断的保持断，在用的保持用 —— 绝不掐掉正在渲染的程序
             force_off = (ge.read() == 1)
         # 外接显示器直连独显：护栏优先级高于一切省电意图（见 gpueco.tick）。
         ext_disp = False
@@ -2188,7 +2224,8 @@ class Manager:
         # 注意这只是写「图形首选项」注册表 —— 对**下次启动**生效，运行中
         # 的程序不受影响（事中不碰独显，2026-10-24）。
         try:
-            if (bool(self.pd_tier_policy().get("force_igpu"))
+            if (self.gpu_intent.get() != "dgpu"
+                    and bool(self.pd_tier_policy().get("force_igpu"))
                     and bool(st.get("ac")) and self._igpu_available()):
                 mode = "igpu"
         except Exception as _e:
@@ -2244,6 +2281,17 @@ class Manager:
             # 现在实际在出力的是哪块 GPU（与「下次启动生效」的偏好无关）
             "now": self._gpu_now(),
         }
+        # 显式意图 + 共存仲裁（2026-11-28）：面板要能说清「现在谁在管独显」，
+        # 以及上次点按钮是真的恢复了硬件，还是只是写了下次启动的偏好。
+        try:
+            gi = self.gpu_intent.report()
+        except Exception:
+            gi = {"want": "", "note": "", "restore": ""}
+        r["intent"] = gi.get("want", "")
+        r["intent_note"] = gi.get("note", "")
+        r["intent_restore"] = gi.get("restore", "")
+        r["ghelper"] = self._ghelper_check()
+        r["eco_suspended"] = bool(self.gpu_eco.suspended)
         return r
 
     def gpupick_set(self, exe_name, mode) -> dict:
@@ -2282,6 +2330,29 @@ class Manager:
             else:
                 self.gpupick._last_note = ("已记住 %s（拿不到完整路径，"
                                            "注册表偏好下次启动再写）" % name)
+            # 2026-11-28：注册表只管「下次启动用哪块 GPU」，管不了硬件有没有电。
+            # weak 档会把独显 ACPI 断电，于是「点了独显却起不来」。这里补上
+            # 显式意图 + 立即恢复，并把真实回执写进面板，不做半截事。
+            want = mode if mode in ("igpu", "dgpu") else ""
+            gh = self._ghelper_check()
+            self.gpu_eco.suspended = gh
+            restore_msg = ""
+            if gh:
+                note = "GPU 电源由 G-Helper 管理，请在其界面切 Standard/Ultimate"
+            elif want == "dgpu":
+                try:
+                    ok = self.gpu_eco.set(0)
+                    restore_msg = ("独显已恢复（回读确认）" if ok
+                                   else "独显恢复未确认，详见 error.log")
+                except Exception as _e:
+                    self._err("gpueco.restore_for_user", _e)
+                    restore_msg = "独显恢复失败，详见 error.log"
+                note = restore_msg
+            elif want == "igpu":
+                note = "空闲后自动断电，运行中的程序不受影响"
+            else:
+                note = "已交回自动判定"
+            self.gpu_intent.set(want, note=note, restore=restore_msg)
         except Exception as _e:
             self._err("gpupick.set", _e)
         return self.gpupick_report()
